@@ -98,11 +98,9 @@ export default function MatchCard({
           <img
             src={match.home_logo}
             alt={match.home_team}
-            className={`w-12 h-12 object-contain transition-transform `}
+            className="w-12 h-12 object-contain group-hover:scale-105 transition-transform"
           />
-          <span
-            className={`font-semibold text-sm sm:text-base transition-colors `}
-          >
+          <span className="font-semibold text-gray-800 text-sm sm:text-base group-hover:text-blue-600 transition-colors">
             {match.home_team}
           </span>
         </Link>
@@ -169,11 +167,9 @@ export default function MatchCard({
           <img
             src={match.away_logo}
             alt={match.away_team}
-            className={`w-12 h-12 object-contain transition-transform `}
+            className="w-12 h-12 object-contain group-hover:scale-105 transition-transform"
           />
-          <span
-            className={`font-semibold text-sm sm:text-base transition-colors `}
-          >
+          <span className="font-semibold text-gray-800 text-sm sm:text-base group-hover:text-blue-600 transition-colors">
             {match.away_team}
           </span>
         </Link>
