@@ -9,19 +9,35 @@ import { Menu, MenuButton, MenuItems, MenuItem } from "@headlessui/react";
 export default function Navbar() {
   const [userName, setUserName] = useState<string | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const router = useRouter();
 
   useEffect(() => {
     const fetchProfile = async (userId: string) => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("full_name, display_name, avatar_url")
+        .select("full_name, display_name, avatar_url, is_admin")
         .eq("id", userId)
         .single();
 
       if (data && !error) {
         setUserName(data.display_name || data.full_name || null);
         setAvatarUrl(data.avatar_url || null);
+        setIsAdmin(Boolean(data.is_admin));
+        return;
+      }
+
+      // Fallback if is_admin column has not been migrated yet
+      const { data: fallbackData, error: fallbackError } = await supabase
+        .from("profiles")
+        .select("full_name, display_name, avatar_url")
+        .eq("id", userId)
+        .single();
+
+      if (fallbackData && !fallbackError) {
+        setUserName(fallbackData.display_name || fallbackData.full_name || null);
+        setAvatarUrl(fallbackData.avatar_url || null);
+        setIsAdmin(false);
       }
     };
 
@@ -39,6 +55,7 @@ export default function Navbar() {
       } else {
         setUserName(null);
         setAvatarUrl(null);
+        setIsAdmin(false);
       }
 
       if (event === "SIGNED_IN" || event === "SIGNED_OUT") {
@@ -147,6 +164,17 @@ export default function Navbar() {
                     📊 Poängliga
                   </Link>
                 </MenuItem>
+
+                {isAdmin && (
+                  <MenuItem>
+                    <Link
+                      href="/admin/mail"
+                      className="flex w-full items-center px-3 py-2.5 text-sm font-bold rounded-xl transition-colors text-gray-700 data-[focus]:bg-gray-50 data-[focus]:text-blue-600"
+                    >
+                      ✉️ Admin: Mailutskick
+                    </Link>
+                  </MenuItem>
+                )}
 
                 <div className="h-px bg-gray-100 my-1"></div>
 

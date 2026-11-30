@@ -4,7 +4,11 @@ import {
   syncPremierLeagueMatches,
   syncPremierLeagueStandings,
 } from "@/services/footballService";
-import { createClient } from "@supabase/supabase-js";
+import {
+  sendUpcomingGameweekReminders,
+  type ReminderRunResult,
+} from "@/services/reminderService";
+import { createAdminClient } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
 
@@ -14,19 +18,35 @@ export async function GET(request: Request) {
   if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
     return new NextResponse("Unauthorized", { status: 401 });
   }
-  const supabaseAdmin = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-  );
+  const supabaseAdmin = createAdminClient();
 
   try {
     const syncedMatchesCount = await syncPremierLeagueMatches();
     const syncedStandingsCount = await syncPremierLeagueStandings();
 
-    const summaryMessage = `Successfully synced ${syncedMatchesCount} matches and ${syncedStandingsCount} standings rows`;
+    let reminderResult: ReminderRunResult | null = null;
+    let reminderErrorMsg: string | null = null;
+
+    try {
+      reminderResult = await sendUpcomingGameweekReminders();
+    } catch (reminderError: unknown) {
+      reminderErrorMsg =
+        reminderError instanceof Error
+          ? reminderError.message
+          : "Okänt fel vid utskick av påminnelser";
+      console.error("Reminder sync failed:", reminderError);
+    }
+
+    const reminderSummary = reminderErrorMsg
+      ? `reminders failed (${reminderErrorMsg})`
+      : reminderResult?.skipped
+        ? `reminders skipped (${reminderResult.reason})`
+        : `sent ${reminderResult?.sentCount ?? 0} reminders`;
+
+    const summaryMessage = `Successfully synced ${syncedMatchesCount} matches and ${syncedStandingsCount} standings rows; ${reminderSummary}`;
 
     const { error: dbError } = await supabaseAdmin.from("cron_logs").insert({
-      status: "success",
+      status: reminderErrorMsg ? "warning" : "success",
       message: summaryMessage,
     });
 
@@ -38,6 +58,8 @@ export async function GET(request: Request) {
       success: true,
       matchesSynced: syncedMatchesCount,
       standingsSynced: syncedStandingsCount,
+      reminders: reminderResult,
+      reminderError: reminderErrorMsg,
       message: summaryMessage,
     });
   } catch (error: unknown) {
