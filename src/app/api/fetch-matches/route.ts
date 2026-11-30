@@ -1,6 +1,9 @@
 // src/app/api/fetch-matches/route.ts
 import { NextResponse } from "next/server";
-import { syncPremierLeagueMatches } from "@/services/footballService";
+import {
+  syncPremierLeagueMatches,
+  syncPremierLeagueStandings,
+} from "@/services/footballService";
 import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
@@ -17,11 +20,14 @@ export async function GET(request: Request) {
   );
 
   try {
-    const syncedCount = await syncPremierLeagueMatches();
+    const syncedMatchesCount = await syncPremierLeagueMatches();
+    const syncedStandingsCount = await syncPremierLeagueStandings();
+
+    const summaryMessage = `Successfully synced ${syncedMatchesCount} matches and ${syncedStandingsCount} standings rows`;
 
     const { error: dbError } = await supabaseAdmin.from("cron_logs").insert({
       status: "success",
-      message: `Successfully synced ${syncedCount} matches`,
+      message: summaryMessage,
     });
 
     if (dbError) {
@@ -30,18 +36,25 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       success: true,
-      message: `Successfully synced ${syncedCount} matches`,
+      matchesSynced: syncedMatchesCount,
+      standingsSynced: syncedStandingsCount,
+      message: summaryMessage,
     });
-  } catch (error: any) {
-    console.error("Fixture sync failed:", error);
+  } catch (error: unknown) {
+    console.error("Fixture/standings sync failed:", error);
+
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : "Internal Server Error while syncing matches and standings";
 
     await supabaseAdmin.from("cron_logs").insert({
       status: "error",
-      message: error?.message || "Internal Server Error while syncing matches",
+      message: errorMessage,
     });
 
     return NextResponse.json(
-      { error: "Internal Server Error while syncing matches" },
+      { error: "Internal Server Error while syncing matches and standings" },
       { status: 500 },
     );
   }

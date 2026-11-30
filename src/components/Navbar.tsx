@@ -132,6 +132,15 @@ export default function Navbar() {
 
                 <MenuItem>
                   <Link
+                    href="/sluttabell"
+                    className="flex w-full items-center px-3 py-2.5 text-sm font-bold rounded-xl transition-colors text-gray-700 data-[focus]:bg-gray-50 data-[focus]:text-blue-600"
+                  >
+                    📋 Sluttabell-topplista
+                  </Link>
+                </MenuItem>
+
+                <MenuItem>
+                  <Link
                     href="/leaderboard"
                     className="flex w-full items-center px-3 py-2.5 text-sm font-bold rounded-xl transition-colors text-gray-700 data-[focus]:bg-gray-50 data-[focus]:text-blue-600"
                   >
@@ -152,12 +161,20 @@ export default function Navbar() {
               </MenuItems>
             </Menu>
           ) : (
-            <button
-              onClick={handleLogin}
-              className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-xl transition-colors text-sm shadow-sm"
-            >
-              Logga in
-            </button>
+            <div className="flex items-center gap-3">
+              <Link
+                href="/sluttabell"
+                className="text-sm font-semibold text-gray-600 hover:text-blue-600 transition-colors"
+              >
+                Sluttabell
+              </Link>
+              <button
+                onClick={handleLogin}
+                className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded-xl transition-colors text-sm shadow-sm"
+              >
+                Logga in
+              </button>
+            </div>
           )}
         </div>
       </div>
