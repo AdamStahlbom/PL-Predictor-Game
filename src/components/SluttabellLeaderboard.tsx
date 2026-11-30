@@ -38,8 +38,7 @@ export default function SluttabellLeaderboard({
               Exakt rätt: +3p
             </span>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200">
-              <span className="w-2 h-2 rounded-full bg-amber-400" />
-              1 ifrån: +1p
+              <span className="w-2 h-2 rounded-full bg-amber-400" />1 ifrån: +1p
             </span>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-gray-100 text-gray-600 border border-gray-200">
               <span className="w-2 h-2 rounded-full bg-gray-400" />
@@ -299,7 +298,7 @@ export default function SluttabellLeaderboard({
                               <span className="text-[11px] sm:text-xs font-semibold text-gray-600 bg-white/80 border border-gray-200/80 px-2 py-1 rounded-lg whitespace-nowrap">
                                 Nu:{" "}
                                 {item.actualPosition !== null
-                                  ? `#${item.actualPosition}`
+                                  ? `${item.actualPosition}`
                                   : "–"}
                               </span>
 
