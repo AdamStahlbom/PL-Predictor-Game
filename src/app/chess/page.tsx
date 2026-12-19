@@ -1,13 +1,14 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase-server";
-import { getAdminAuthStatus } from "@/lib/admin-users";
+import { getChessAuthStatus } from "@/lib/admin-users";
 import type {
   ChessCoachReport,
   ChessGameWithBlunders,
   FocusArea,
 } from "@/types/chess";
 import ChessGamesList from "@/components/chess/ChessGamesList";
+import ChessSyncButton from "@/components/chess/ChessSyncButton";
 
 export const dynamic = "force-dynamic";
 
@@ -31,13 +32,13 @@ function priorityBadge(priority: FocusArea["priority"]) {
 }
 
 export default async function ChessPage() {
-  const { isAdmin, user } = await getAdminAuthStatus();
+  const { hasChessAccess, user } = await getChessAuthStatus();
 
   if (!user) {
     redirect("/");
   }
 
-  if (!isAdmin) {
+  if (!hasChessAccess) {
     return (
       <main className="min-h-screen bg-[#F8FAFC] py-12 px-4 sm:px-6">
         <div className="max-w-lg mx-auto bg-white rounded-3xl border border-gray-100 shadow-sm p-8 text-center space-y-4">
@@ -46,7 +47,8 @@ export default async function ChessPage() {
             Åtkomst nekad
           </h1>
           <p className="text-sm text-gray-500">
-            Den här sidan är endast tillgänglig för administratörer.
+            Du behöver schack-rollen (eller admin-behörighet) för att se denna
+            sida.
           </p>
           <Link
             href="/"
@@ -111,17 +113,19 @@ export default async function ChessPage() {
   return (
     <main className="min-h-screen bg-[#F8FAFC] py-8 px-4 sm:px-6">
       <div className="max-w-4xl mx-auto space-y-8">
-        {/* Back link */}
-        <div>
+        {/* Back link & Sync action */}
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <Link
             href="/"
-            className="group inline-flex items-center text-sm font-semibold text-gray-500 hover:text-blue-600 transition-colors"
+            className="group inline-flex items-center text-sm font-semibold text-gray-500 hover:text-blue-600 transition-colors pt-2"
           >
             <span className="transform group-hover:-translate-x-1 transition-transform inline-block mr-2">
               &larr;
             </span>
             Tillbaka till startsidan
           </Link>
+
+          <ChessSyncButton hasGitHubToken={Boolean(process.env.GITHUB_TOKEN)} />
         </div>
 
         {/* Hero header */}

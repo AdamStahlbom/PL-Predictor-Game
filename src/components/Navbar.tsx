@@ -10,20 +10,39 @@ export default function Navbar() {
   const [userName, setUserName] = useState<string | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [hasChessAccess, setHasChessAccess] = useState(false);
   const router = useRouter();
 
   useEffect(() => {
     const fetchProfile = async (userId: string) => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("full_name, display_name, avatar_url, is_admin")
+        .select("full_name, display_name, avatar_url, is_admin, has_chess_access")
         .eq("id", userId)
         .single();
 
       if (data && !error) {
+        const admin = Boolean(data.is_admin);
         setUserName(data.display_name || data.full_name || null);
         setAvatarUrl(data.avatar_url || null);
-        setIsAdmin(Boolean(data.is_admin));
+        setIsAdmin(admin);
+        setHasChessAccess(admin || Boolean(data.has_chess_access));
+        return;
+      }
+
+      // Fallback if has_chess_access column has not been migrated yet
+      const { data: adminFallback, error: adminFallbackError } = await supabase
+        .from("profiles")
+        .select("full_name, display_name, avatar_url, is_admin")
+        .eq("id", userId)
+        .single();
+
+      if (adminFallback && !adminFallbackError) {
+        const admin = Boolean(adminFallback.is_admin);
+        setUserName(adminFallback.display_name || adminFallback.full_name || null);
+        setAvatarUrl(adminFallback.avatar_url || null);
+        setIsAdmin(admin);
+        setHasChessAccess(admin);
         return;
       }
 
@@ -38,6 +57,7 @@ export default function Navbar() {
         setUserName(fallbackData.display_name || fallbackData.full_name || null);
         setAvatarUrl(fallbackData.avatar_url || null);
         setIsAdmin(false);
+        setHasChessAccess(false);
       }
     };
 
@@ -56,6 +76,7 @@ export default function Navbar() {
         setUserName(null);
         setAvatarUrl(null);
         setIsAdmin(false);
+        setHasChessAccess(false);
       }
 
       if (event === "SIGNED_IN" || event === "SIGNED_OUT") {
@@ -165,25 +186,26 @@ export default function Navbar() {
                   </Link>
                 </MenuItem>
 
+                {hasChessAccess && (
+                  <MenuItem>
+                    <Link
+                      href="/chess"
+                      className="flex w-full items-center px-3 py-2.5 text-sm font-bold rounded-xl transition-colors text-gray-700 data-[focus]:bg-gray-50 data-[focus]:text-blue-600"
+                    >
+                      ♟️ Schack
+                    </Link>
+                  </MenuItem>
+                )}
+
                 {isAdmin && (
-                  <>
-                    <MenuItem>
-                      <Link
-                        href="/chess"
-                        className="flex w-full items-center px-3 py-2.5 text-sm font-bold rounded-xl transition-colors text-gray-700 data-[focus]:bg-gray-50 data-[focus]:text-blue-600"
-                      >
-                        ♟️ Schack
-                      </Link>
-                    </MenuItem>
-                    <MenuItem>
-                      <Link
-                        href="/admin/mail"
-                        className="flex w-full items-center px-3 py-2.5 text-sm font-bold rounded-xl transition-colors text-gray-700 data-[focus]:bg-gray-50 data-[focus]:text-blue-600"
-                      >
-                        ✉️ Admin: Mailutskick
-                      </Link>
-                    </MenuItem>
-                  </>
+                  <MenuItem>
+                    <Link
+                      href="/admin/mail"
+                      className="flex w-full items-center px-3 py-2.5 text-sm font-bold rounded-xl transition-colors text-gray-700 data-[focus]:bg-gray-50 data-[focus]:text-blue-600"
+                    >
+                      ✉️ Admin: Mailutskick
+                    </Link>
+                  </MenuItem>
                 )}
 
                 <div className="h-px bg-gray-100 my-1"></div>

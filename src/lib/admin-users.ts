@@ -31,25 +31,48 @@ export async function getAdminAuthStatus() {
   } = await supabase.auth.getUser();
 
   if (!user) {
-    return { isAdmin: false, user: null };
+    return { isAdmin: false, hasChessAccess: false, user: null };
   }
 
   const supabaseAdmin = createAdminClient();
   const { data: profile, error } = await supabaseAdmin
     .from("profiles")
+    .select("is_admin, has_chess_access")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (!error && profile) {
+    const isAdmin = Boolean(profile.is_admin);
+    return {
+      isAdmin,
+      hasChessAccess: isAdmin || Boolean(profile.has_chess_access),
+      user,
+    };
+  }
+
+  // Fallback if `has_chess_access` column has not been migrated yet
+  const { data: fallbackProfile, error: fallbackError } = await supabaseAdmin
+    .from("profiles")
     .select("is_admin")
     .eq("id", user.id)
     .maybeSingle();
 
-  if (error) {
-    console.error("Kunde inte kontrollera admin-status:", error.message);
-    return { isAdmin: false, user };
+  if (fallbackError) {
+    console.error("Kunde inte kontrollera admin/chess-status:", fallbackError.message);
+    return { isAdmin: false, hasChessAccess: false, user };
   }
 
+  const isAdmin = Boolean(fallbackProfile?.is_admin);
   return {
-    isAdmin: Boolean(profile?.is_admin),
+    isAdmin,
+    hasChessAccess: isAdmin,
     user,
   };
+}
+
+export async function getChessAuthStatus() {
+  const { isAdmin, hasChessAccess, user } = await getAdminAuthStatus();
+  return { isAdmin, hasChessAccess, user };
 }
 
 /**
