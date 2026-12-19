@@ -32,7 +32,7 @@ function priorityBadge(priority: FocusArea["priority"]) {
 }
 
 export default async function ChessPage() {
-  const { hasChessAccess, user } = await getChessAuthStatus();
+  const { isAdmin, hasChessAccess, user } = await getChessAuthStatus();
 
   if (!user) {
     redirect("/");
@@ -125,7 +125,10 @@ export default async function ChessPage() {
             Tillbaka till startsidan
           </Link>
 
-          <ChessSyncButton hasGitHubToken={Boolean(process.env.GITHUB_TOKEN)} />
+          <ChessSyncButton
+            hasGitHubToken={Boolean(process.env.GITHUB_TOKEN)}
+            isAdmin={isAdmin}
+          />
         </div>
 
         {/* Hero header */}

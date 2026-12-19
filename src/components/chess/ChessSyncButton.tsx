@@ -5,26 +5,32 @@ import { useRouter } from "next/navigation";
 
 interface ChessSyncButtonProps {
   hasGitHubToken: boolean;
+  isAdmin: boolean;
 }
 
 export default function ChessSyncButton({
   hasGitHubToken,
+  isAdmin,
 }: ChessSyncButtonProps) {
   const router = useRouter();
-  const [isTriggering, setIsTriggering] = useState(false);
+  const [activeWorkflow, setActiveWorkflow] = useState<
+    "sync" | "report" | null
+  >(null);
   const [status, setStatus] = useState<{
     type: "success" | "error";
     text: string;
     actionsUrl?: string;
   } | null>(null);
 
-  const handleSync = async () => {
-    setIsTriggering(true);
+  const handleDispatch = async (workflow: "sync" | "report") => {
+    setActiveWorkflow(workflow);
     setStatus(null);
 
     try {
       const response = await fetch("/api/chess/sync", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workflow }),
       });
       const data = (await response.json()) as {
         success?: boolean;
@@ -36,7 +42,7 @@ export default function ChessSyncButton({
       if (!response.ok) {
         setStatus({
           type: "error",
-          text: data.error || "Kunde inte starta synkningen.",
+          text: data.error || "Kunde inte starta arbetsflödet.",
         });
         return;
       }
@@ -45,7 +51,7 @@ export default function ChessSyncButton({
         type: "success",
         text:
           data.message ||
-          "Synkning startad i GitHub Actions! Ladda om om en stund.",
+          "Arbetsflödet startades i GitHub Actions! Ladda om om en stund.",
         actionsUrl: data.actionsUrl,
       });
     } catch {
@@ -54,29 +60,54 @@ export default function ChessSyncButton({
         text: "Nätverksfel vid kontakt med servern.",
       });
     } finally {
-      setIsTriggering(false);
+      setActiveWorkflow(null);
     }
   };
 
+  const isBusy = activeWorkflow !== null;
+
   return (
     <div className="flex flex-col items-end gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <button
           type="button"
-          onClick={handleSync}
-          disabled={isTriggering || !hasGitHubToken}
+          onClick={() => handleDispatch("sync")}
+          disabled={isBusy || !hasGitHubToken}
           title={
             hasGitHubToken
-              ? "Starta Chess.com-synk, Stockfish-analys och ny rapport i GitHub Actions"
+              ? "Starta Chess.com-synk och Stockfish-analys (chess-sync.yml)"
               : "GITHUB_TOKEN saknas i miljövariablerna"
           }
           className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm px-4 py-2 rounded-xl transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
-          <span className={isTriggering ? "animate-spin inline-block" : ""}>
+          <span
+            className={
+              activeWorkflow === "sync" ? "animate-spin inline-block" : ""
+            }
+          >
             🔄
           </span>
-          {isTriggering ? "Startar synk..." : "Synka partier"}
+          {activeWorkflow === "sync" ? "Startar synk..." : "Synka partier"}
         </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => handleDispatch("report")}
+            disabled={isBusy || !hasGitHubToken}
+            title={
+              hasGitHubToken
+                ? "Generera en ny Gemini-coachrapport nu (chess-report.yml)"
+                : "GITHUB_TOKEN saknas i miljövariablerna"
+            }
+            className="inline-flex items-center gap-1.5 bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 font-semibold text-xs sm:text-sm px-3.5 py-2 rounded-xl transition-colors shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <span>✨</span>
+            {activeWorkflow === "report"
+              ? "Startar rapport..."
+              : "Generera ny rapport"}
+          </button>
+        )}
 
         {status?.type === "success" && (
           <button
@@ -92,7 +123,7 @@ export default function ChessSyncButton({
       {!hasGitHubToken && (
         <p className="text-[11px] text-amber-700">
           Lägg till <code>GITHUB_TOKEN</code> i Vercel / <code>.env.local</code>{" "}
-          för att aktivera knappen.
+          för att aktivera knapparna.
         </p>
       )}
 

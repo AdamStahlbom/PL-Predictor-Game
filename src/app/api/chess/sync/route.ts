@@ -4,7 +4,13 @@ import { getChessAuthStatus } from "@/lib/admin-users";
 export const dynamic = "force-dynamic";
 
 const DEFAULT_GITHUB_REPO = "adamstahlbom/pl-predictor-game";
-const WORKFLOW_FILE = "chess-sync.yml";
+
+const WORKFLOW_FILES = {
+  sync: "chess-sync.yml",
+  report: "chess-report.yml",
+} as const;
+
+type WorkflowTarget = keyof typeof WORKFLOW_FILES;
 
 function getGitHubConfig() {
   const token = process.env.GITHUB_TOKEN;
@@ -36,7 +42,7 @@ export async function GET() {
 
   try {
     const res = await fetch(
-      `https://api.github.com/repos/${repo}/actions/workflows/${WORKFLOW_FILE}/runs?per_page=1`,
+      `https://api.github.com/repos/${repo}/actions/workflows/${WORKFLOW_FILES.sync}/runs?per_page=1`,
       {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -79,8 +85,8 @@ export async function GET() {
   }
 }
 
-export async function POST() {
-  const { hasChessAccess, user } = await getChessAuthStatus();
+export async function POST(request: Request) {
+  const { isAdmin, hasChessAccess, user } = await getChessAuthStatus();
 
   if (!user) {
     return NextResponse.json(
@@ -92,6 +98,29 @@ export async function POST() {
   if (!hasChessAccess) {
     return NextResponse.json(
       { error: "Åtkomst nekad. Du behöver schack-rollen för att synka." },
+      { status: 403 },
+    );
+  }
+
+  let target: WorkflowTarget = "sync";
+  try {
+    const text = await request.text();
+    if (text) {
+      const parsed = JSON.parse(text) as { workflow?: unknown };
+      if (parsed.workflow === "report" || parsed.workflow === "sync") {
+        target = parsed.workflow;
+      }
+    }
+  } catch {
+    // Default to "sync" if no JSON body was sent
+  }
+
+  if (target === "report" && !isAdmin) {
+    return NextResponse.json(
+      {
+        error:
+          "Åtkomst nekad. Endast administratörer kan trigga en ny Gemini-rapport.",
+      },
       { status: 403 },
     );
   }
@@ -108,8 +137,10 @@ export async function POST() {
     );
   }
 
+  const workflowFile = WORKFLOW_FILES[target];
+
   try {
-    const dispatchUrl = `https://api.github.com/repos/${repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`;
+    const dispatchUrl = `https://api.github.com/repos/${repo}/actions/workflows/${workflowFile}/dispatches`;
     const response = await fetch(dispatchUrl, {
       method: "POST",
       headers: {
@@ -124,31 +155,36 @@ export async function POST() {
     if (!response.ok) {
       const errorText = await response.text();
       console.error(
-        `GitHub workflow dispatch failed (${response.status}):`,
+        `GitHub workflow dispatch failed for ${workflowFile} (${response.status}):`,
         errorText,
       );
       return NextResponse.json(
         {
-          error: `Kunde inte starta GitHub Actions-synk (HTTP ${response.status}). Kontrollera att GITHUB_TOKEN har behörighet 'actions:write'.`,
+          error: `Kunde inte starta ${workflowFile} i GitHub Actions (HTTP ${response.status}). Kontrollera att GITHUB_TOKEN har behörighet 'actions:write'.`,
         },
         { status: 502 },
       );
     }
 
+    const message =
+      target === "report"
+        ? "Generering av ny Gemini-rapport har startats i GitHub Actions! Den dyker upp inom kort."
+        : "Synkning och Stockfish-analys har startats i GitHub Actions! Nya partier dyker upp inom 1–2 minuter.";
+
     return NextResponse.json({
       success: true,
-      message:
-        "Synkning och Stockfish-analys har startats i GitHub Actions! Nya partier och rapport dyker upp inom 1–2 minuter.",
-      actionsUrl: `https://github.com/${repo}/actions/workflows/${WORKFLOW_FILE}`,
+      workflow: workflowFile,
+      message,
+      actionsUrl: `https://github.com/${repo}/actions/workflows/${workflowFile}`,
     });
   } catch (error: unknown) {
-    console.error("Failed to dispatch chess-sync workflow:", error);
+    console.error(`Failed to dispatch ${workflowFile}:`, error);
     return NextResponse.json(
       {
         error:
           error instanceof Error
             ? error.message
-            : "Internt fel vid start av synkning.",
+            : "Internt fel vid start av GitHub Actions-flödet.",
       },
       { status: 500 },
     );
