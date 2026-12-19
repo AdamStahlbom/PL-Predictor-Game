@@ -9,12 +9,15 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@google/genai": "^3.12.0",
     "@headlessui/react": "^2.2.10",
     "@hello-pangea/dnd": "^18.0.1",
     "@supabase/ssr": "^0.12.3",
     "@supabase/supabase-js": "^2.110.8",
+    "chess.js": "^1.4.0",
     "next": "16.2.11",
     "react": "19.2.4",
+    "react-chessboard": "^5.12.4",
     "react-dom": "19.2.4",
     "resend": "^6.41.0"
   },
@@ -26,6 +29,7 @@
     "eslint": "^9",
     "eslint-config-next": "16.2.11",
     "tailwindcss": "^4",
+    "tsx": "^4.23.16",
     "typescript": "^5"
   }
 }

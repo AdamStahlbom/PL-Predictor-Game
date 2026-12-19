@@ -165,6 +165,15 @@ export default function Navbar() {
                   </Link>
                 </MenuItem>
 
+                <MenuItem>
+                  <Link
+                    href="/chess"
+                    className="flex w-full items-center px-3 py-2.5 text-sm font-bold rounded-xl transition-colors text-gray-700 data-[focus]:bg-gray-50 data-[focus]:text-blue-600"
+                  >
+                    ♟️ Schack
+                  </Link>
+                </MenuItem>
+
                 {isAdmin && (
                   <MenuItem>
                     <Link
@@ -195,6 +204,12 @@ export default function Navbar() {
                 className="text-sm font-semibold text-gray-600 hover:text-blue-600 transition-colors"
               >
                 Sluttabell
+              </Link>
+              <Link
+                href="/chess"
+                className="text-sm font-semibold text-gray-600 hover:text-blue-600 transition-colors"
+              >
+                Schack
               </Link>
               <button
                 onClick={handleLogin}
