@@ -16,6 +16,7 @@ export interface ChessGame {
   opponent_rating: number | null;
   opening_name: string | null;
   accuracy_estimate: number | null;
+  eval_history_cp?: number[] | null;
   played_at: string;
   stockfish_analyzed: boolean;
   created_at: string;

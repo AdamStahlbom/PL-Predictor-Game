@@ -292,7 +292,11 @@ async function analyzeGame(
   engine: StockfishEngine,
   pgn: string,
   playerColor: ChessColor,
-): Promise<{ blunders: DetectedBlunder[]; accuracyEstimate: number }> {
+): Promise<{
+  blunders: DetectedBlunder[];
+  accuracyEstimate: number;
+  evalHistoryCp: number[];
+}> {
   const fullGame = new Chess();
   fullGame.loadPgn(pgn);
   const history = fullGame.history({ verbose: true });
@@ -300,6 +304,16 @@ async function analyzeGame(
   const replay = new Chess();
   const blunders: DetectedBlunder[] = [];
   const cpLosses: number[] = [];
+
+  // Per-half-move evaluation from White's perspective (+ = White, - = Black)
+  // Index 0 = starting position, index i + 1 = position after half-move i
+  const evalHistoryCp: (number | null)[] = new Array(history.length + 1).fill(
+    null,
+  );
+  evalHistoryCp[0] = 20;
+
+  const toWhitePerspective = (scoreFromSideToMove: number, sideToMove: "w" | "b") =>
+    sideToMove === "w" ? scoreFromSideToMove : -scoreFromSideToMove;
 
   for (let i = 0; i < history.length; i++) {
     const move = history[i];
@@ -309,6 +323,21 @@ async function analyzeGame(
 
     if (!isPlayerTurn) {
       replay.move(move);
+      // If the game ends on the opponent's move, record the final position evaluation
+      if (i === history.length - 1) {
+        if (replay.isCheckmate()) {
+          // Side to move (player) is checkmated -> opponent won
+          evalHistoryCp[i + 1] = replay.turn() === "w" ? -10000 : 10000;
+        } else if (replay.isDraw() || replay.isStalemate()) {
+          evalHistoryCp[i + 1] = 0;
+        } else {
+          const finalEval = await engine.evaluate(replay.fen(), 12);
+          evalHistoryCp[i + 1] = toWhitePerspective(
+            finalEval.scoreCp,
+            replay.turn(),
+          );
+        }
+      }
       continue;
     }
 
@@ -319,6 +348,7 @@ async function analyzeGame(
     // Evaluate BEFORE player's move (Stockfish reports from side-to-move = player)
     const evalBefore = await engine.evaluate(fenBefore, 12);
     const evalBeforeCp = evalBefore.scoreCp;
+    evalHistoryCp[i] = toWhitePerspective(evalBeforeCp, move.color);
 
     // Play the user's actual move
     replay.move(move);
@@ -334,6 +364,10 @@ async function analyzeGame(
       // Side to move is now opponent, so negate Stockfish score
       evalAfterCp = -evalAfter.scoreCp;
     }
+
+    // Store eval after player's move from White's perspective
+    evalHistoryCp[i + 1] =
+      playerColor === "white" ? evalAfterCp : -evalAfterCp;
 
     const swingCp = evalBeforeCp - evalAfterCp;
     cpLosses.push(Math.max(0, Math.min(swingCp, 1000)));
@@ -355,6 +389,16 @@ async function analyzeGame(
     }
   }
 
+  // Fill any remaining null slots cleanly by carrying forward the previous eval
+  const normalizedEvalHistory: number[] = [];
+  let lastKnown = 20;
+  for (const val of evalHistoryCp) {
+    if (typeof val === "number" && Number.isFinite(val)) {
+      lastKnown = Math.max(-10000, Math.min(10000, Math.round(val)));
+    }
+    normalizedEvalHistory.push(lastKnown);
+  }
+
   // Keep top 5 most severe mistakes per game
   blunders.sort((a, b) => b.eval_swing_cp - a.eval_swing_cp);
   const topBlunders = blunders.slice(0, 5);
@@ -367,7 +411,11 @@ async function analyzeGame(
     Math.max(0, Math.min(100, 100 * Math.exp(-0.004 * avgLoss))).toFixed(2),
   );
 
-  return { blunders: topBlunders, accuracyEstimate };
+  return {
+    blunders: topBlunders,
+    accuracyEstimate,
+    evalHistoryCp: normalizedEvalHistory,
+  };
 }
 
 async function main() {
@@ -448,7 +496,11 @@ async function main() {
         `Analyserar parti mot ${opponentInfo.username} (${playerColor}, ${result})...`,
       );
 
-      let analysis: { blunders: DetectedBlunder[]; accuracyEstimate: number };
+      let analysis: {
+        blunders: DetectedBlunder[];
+        accuracyEstimate: number;
+        evalHistoryCp: number[];
+      };
       try {
         analysis = await analyzeGame(engine, game.pgn!, playerColor);
       } catch (err) {
@@ -469,6 +521,7 @@ async function main() {
           opponent_rating: opponentInfo.rating ?? null,
           opening_name: openingName,
           accuracy_estimate: analysis.accuracyEstimate,
+          eval_history_cp: analysis.evalHistoryCp,
           played_at: new Date(game.end_time * 1000).toISOString(),
           stockfish_analyzed: true,
         })

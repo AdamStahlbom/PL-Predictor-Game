@@ -1,5 +1,7 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase-server";
+import { getAdminAuthStatus } from "@/lib/admin-users";
 import type {
   ChessCoachReport,
   ChessGameWithBlunders,
@@ -29,6 +31,34 @@ function priorityBadge(priority: FocusArea["priority"]) {
 }
 
 export default async function ChessPage() {
+  const { isAdmin, user } = await getAdminAuthStatus();
+
+  if (!user) {
+    redirect("/");
+  }
+
+  if (!isAdmin) {
+    return (
+      <main className="min-h-screen bg-[#F8FAFC] py-12 px-4 sm:px-6">
+        <div className="max-w-lg mx-auto bg-white rounded-3xl border border-gray-100 shadow-sm p-8 text-center space-y-4">
+          <div className="text-4xl">🔒</div>
+          <h1 className="text-2xl font-extrabold text-gray-900">
+            Åtkomst nekad
+          </h1>
+          <p className="text-sm text-gray-500">
+            Den här sidan är endast tillgänglig för administratörer.
+          </p>
+          <Link
+            href="/"
+            className="inline-flex items-center justify-center bg-blue-600 hover:bg-blue-700 text-white font-bold px-5 py-2.5 rounded-xl text-sm transition-colors"
+          >
+            Tillbaka till startsidan
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
   const supabase = await createClient();
 
   const [reportRes, statsRes, gamesRes] = await Promise.all([
