@@ -205,7 +205,7 @@ async function main() {
   const ai = new GoogleGenAI({ apiKey: geminiApiKey });
 
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash",
     contents: `Här är veckans deterministiska Stockfish-data och partistatistik i JSON-format:\n\n${JSON.stringify(promptData, null, 2)}`,
     config: {
       systemInstruction:
@@ -220,11 +220,13 @@ async function main() {
         properties: {
           summary: {
             type: Type.STRING,
-            description: "En övergripande, pedagogisk analys av veckans spel på ren svenska.",
+            description:
+              "En övergripande, pedagogisk analys av veckans spel på ren svenska.",
           },
           recurring_mistakes: {
             type: Type.ARRAY,
-            description: "Återkommande misstagsmönster baserade på Stockfish-dragen.",
+            description:
+              "Återkommande misstagsmönster baserade på Stockfish-dragen.",
             items: {
               type: Type.OBJECT,
               properties: {
@@ -238,7 +240,8 @@ async function main() {
           },
           opening_notes: {
             type: Type.ARRAY,
-            description: "Slutsatser och förbättringsförslag för spelade öppningar.",
+            description:
+              "Slutsatser och förbättringsförslag för spelade öppningar.",
             items: {
               type: Type.OBJECT,
               properties: {
@@ -270,7 +273,12 @@ async function main() {
             },
           },
         },
-        required: ["summary", "recurring_mistakes", "opening_notes", "focus_areas"],
+        required: [
+          "summary",
+          "recurring_mistakes",
+          "opening_notes",
+          "focus_areas",
+        ],
       },
     },
   });
