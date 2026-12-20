@@ -3,12 +3,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { Chess } from "chess.js";
 import { Chessboard, type Arrow } from "react-chessboard";
+import {
+  StockfishWorkerClient,
+  analyzeGameInBrowser,
+  type DetectedClientBlunder,
+} from "@/lib/stockfish";
 import type { ChessBlunder, ChessGameWithBlunders } from "@/types/chess";
 
 interface GameReplayModalProps {
   game: ChessGameWithBlunders;
   initialMoveIndex?: number;
   onClose: () => void;
+  onAnalysisComplete?: (updatedGame: ChessGameWithBlunders) => void;
 }
 
 interface ParsedMove {
@@ -67,33 +73,12 @@ function severityMeta(severity: ChessBlunder["severity"]) {
   }
 }
 
-function buildEvalSeries(
+function buildFallbackEvalSeries(
   game: ChessGameWithBlunders,
   totalPositions: number,
   indexedBlunders: IndexedBlunder[],
-): { evals: number[]; isEstimated: boolean } {
+): number[] {
   const safeLength = Math.max(totalPositions, 1);
-
-  // Primary source: full per-half-move Stockfish evaluation history
-  if (
-    Array.isArray(game.eval_history_cp) &&
-    game.eval_history_cp.length >= 2
-  ) {
-    const raw = game.eval_history_cp;
-    const result: number[] = [];
-    let last = 20;
-    for (let i = 0; i < safeLength; i++) {
-      const val = raw[i];
-      if (typeof val === "number" && Number.isFinite(val)) {
-        last = val;
-      }
-      result.push(last);
-    }
-    return { evals: result, isEstimated: false };
-  }
-
-  // Fallback for older games without eval_history_cp:
-  // Interpolate from known blunder swings + match result
   const anchors = new Map<number, number>();
   anchors.set(0, 20);
 
@@ -137,13 +122,35 @@ function buildEvalSeries(
     }
   }
 
-  return { evals, isEstimated: true };
+  return evals;
+}
+
+function toDisplayBlunders(
+  gameId: string,
+  blunders: DetectedClientBlunder[],
+): ChessBlunder[] {
+  return blunders.map((b, idx) => ({
+    id: `live-${gameId}-${b.move_number}-${idx}`,
+    game_id: gameId,
+    move_number: b.move_number,
+    fen_before: b.fen_before,
+    played_move_san: b.played_move_san,
+    best_move_uci: b.best_move_uci,
+    best_move_san: b.best_move_san,
+    eval_before_cp: b.eval_before_cp,
+    eval_after_cp: b.eval_after_cp,
+    eval_swing_cp: b.eval_swing_cp,
+    severity: b.severity,
+    phase: b.phase,
+    created_at: "",
+  }));
 }
 
 export default function GameReplayModal({
   game,
   initialMoveIndex = 0,
   onClose,
+  onAnalysisComplete,
 }: GameReplayModalProps) {
   const { positions, moves } = useMemo(() => {
     const startFen = new Chess().fen();
@@ -175,8 +182,158 @@ export default function GameReplayModal({
     return { positions: posList, moves: moveList };
   }, [game.pgn]);
 
+  const hasCachedAnalysis =
+    game.stockfish_analyzed &&
+    Array.isArray(game.eval_history_cp) &&
+    game.eval_history_cp.length >= 2;
+
+  const [analysisRunKey, setAnalysisRunKey] = useState<number>(() =>
+    hasCachedAnalysis ? 0 : 1,
+  );
+  const [liveEvals, setLiveEvals] = useState<number[] | null>(() =>
+    hasCachedAnalysis ? (game.eval_history_cp ?? null) : null,
+  );
+  const [liveBlunders, setLiveBlunders] = useState<ChessBlunder[]>(
+    () => game.chess_blunders ?? [],
+  );
+  const [analysisState, setAnalysisState] = useState<{
+    status: "idle" | "analyzing" | "saving" | "done" | "error";
+    completedSteps: number;
+    totalSteps: number;
+    error?: string;
+  }>(() => ({
+    status: hasCachedAnalysis ? "done" : "idle",
+    completedSteps: 0,
+    totalSteps: moves.length,
+  }));
+
+  // Lazy client-side Stockfish WASM analysis in Web Worker with clean cancellation
+  useEffect(() => {
+    if (analysisRunKey === 0) return;
+
+    const abortController = new AbortController();
+    const engine = new StockfishWorkerClient();
+
+    const run = async () => {
+      setAnalysisState({
+        status: "analyzing",
+        completedSteps: 0,
+        totalSteps: moves.length,
+      });
+
+      try {
+        const result = await analyzeGameInBrowser(
+          engine,
+          game.pgn,
+          game.player_color,
+          {
+            depth: 14,
+            signal: abortController.signal,
+            onProgress: (progress) => {
+              if (abortController.signal.aborted) return;
+              setLiveEvals(progress.evalHistoryCp);
+              setLiveBlunders(toDisplayBlunders(game.id, progress.blunders));
+              setAnalysisState({
+                status: "analyzing",
+                completedSteps: progress.completedSteps,
+                totalSteps: progress.totalSteps,
+              });
+            },
+          },
+        );
+
+        if (abortController.signal.aborted) return;
+
+        setLiveEvals(result.evalHistoryCp);
+        setLiveBlunders(toDisplayBlunders(game.id, result.blunders));
+        setAnalysisState({
+          status: "saving",
+          completedSteps: moves.length,
+          totalSteps: moves.length,
+        });
+
+        const saveRes = await fetch(`/api/chess/games/${game.id}/analysis`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            accuracy_estimate: result.accuracyEstimate,
+            eval_history_cp: result.evalHistoryCp,
+            blunders: result.blunders,
+          }),
+          signal: abortController.signal,
+        });
+
+        if (abortController.signal.aborted) return;
+
+        if (!saveRes.ok) {
+          const errBody = (await saveRes.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          setAnalysisState({
+            status: "error",
+            completedSteps: moves.length,
+            totalSteps: moves.length,
+            error:
+              errBody.error ||
+              "Analysen slutfördes men kunde inte sparas till Supabase.",
+          });
+          return;
+        }
+
+        const saved = (await saveRes.json()) as {
+          accuracy_estimate: number | null;
+          eval_history_cp: number[];
+          blunders: ChessBlunder[];
+        };
+
+        setLiveEvals(saved.eval_history_cp);
+        setLiveBlunders(saved.blunders);
+        setAnalysisState({
+          status: "done",
+          completedSteps: moves.length,
+          totalSteps: moves.length,
+        });
+
+        onAnalysisComplete?.({
+          ...game,
+          stockfish_analyzed: true,
+          accuracy_estimate: saved.accuracy_estimate,
+          eval_history_cp: saved.eval_history_cp,
+          chess_blunders: saved.blunders,
+        });
+      } catch (err) {
+        if (
+          abortController.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
+        console.error("Stockfish WASM-analys misslyckades:", err);
+        setAnalysisState({
+          status: "error",
+          completedSteps: 0,
+          totalSteps: moves.length,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Stockfish WASM-analys misslyckades.",
+        });
+      } finally {
+        engine.terminate();
+      }
+    };
+
+    void run();
+
+    return () => {
+      abortController.abort();
+      engine.terminate();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analysisRunKey, game.id]);
+
   const indexedBlunders = useMemo<IndexedBlunder[]>(() => {
-    const rawBlunders = [...(game.chess_blunders ?? [])].sort(
+    const rawBlunders = [...liveBlunders].sort(
       (a, b) => a.move_number - b.move_number,
     );
 
@@ -213,12 +370,23 @@ export default function GameReplayModal({
         playedTo,
       };
     });
-  }, [game.chess_blunders, game.player_color, moves, positions]);
+  }, [game.player_color, liveBlunders, moves, positions]);
 
-  const { evals, isEstimated } = useMemo(
-    () => buildEvalSeries(game, positions.length, indexedBlunders),
-    [game, positions.length, indexedBlunders],
-  );
+  const { evals, isEstimated } = useMemo(() => {
+    if (liveEvals && liveEvals.length >= 2) {
+      return { evals: liveEvals, isEstimated: false };
+    }
+    if (game.stockfish_analyzed) {
+      return {
+        evals: buildFallbackEvalSeries(game, positions.length, indexedBlunders),
+        isEstimated: true,
+      };
+    }
+    return {
+      evals: new Array(Math.max(positions.length, 1)).fill(20) as number[],
+      isEstimated: false,
+    };
+  }, [game, indexedBlunders, liveEvals, positions.length]);
 
   const [currentMoveIndex, setCurrentMoveIndex] = useState<number>(() =>
     Math.max(0, Math.min(initialMoveIndex, Math.max(positions.length - 1, 0))),
@@ -250,7 +418,8 @@ export default function GameReplayModal({
   }, [maxIndex, onClose]);
 
   const activeBlunder = useMemo(
-    () => indexedBlunders.find((b) => b.halfMoveIndex === currentMoveIndex) ?? null,
+    () =>
+      indexedBlunders.find((b) => b.halfMoveIndex === currentMoveIndex) ?? null,
     [indexedBlunders, currentMoveIndex],
   );
 
@@ -281,12 +450,48 @@ export default function GameReplayModal({
     return list;
   }, [activeBlunder]);
 
-  const lastPlayedMove = currentMoveIndex > 0 ? moves[currentMoveIndex - 1] : null;
-  const currentEvalCp = evals[currentMoveIndex] ?? 0;
+  const lastPlayedMove =
+    currentMoveIndex > 0 ? moves[currentMoveIndex - 1] : null;
+  const currentEvalCp =
+    evals[Math.min(currentMoveIndex, evals.length - 1)] ?? 0;
   const whitePercent = cpToWhitePercent(currentEvalCp);
   const blackPercent = 100 - whitePercent;
   const evalLabel = formatEvalCp(currentEvalCp);
   const isWhiteBottom = game.player_color === "white";
+
+  // Build SVG points for the live evaluation graph
+  const graphData = useMemo(() => {
+    const totalPoints = Math.max(positions.length, 2);
+    const evaluatedCount = Math.min(evals.length, totalPoints);
+    const width = 400;
+    const height = 56;
+
+    const coords: { x: number; y: number }[] = [];
+    for (let i = 0; i < evaluatedCount; i++) {
+      const x = (i / (totalPoints - 1)) * width;
+      const pct = cpToWhitePercent(evals[i] ?? 0);
+      const y = height - (pct / 100) * height;
+      coords.push({ x, y });
+    }
+
+    const linePath = coords
+      .map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
+      .join(" ");
+
+    const areaPath =
+      coords.length > 0
+        ? `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${height} L${coords[0].x.toFixed(1)},${height} Z`
+        : "";
+
+    const cursorX = (currentMoveIndex / (totalPoints - 1)) * width;
+    const cursorPct = cpToWhitePercent(currentEvalCp);
+    const cursorY = height - (cursorPct / 100) * height;
+
+    return { width, height, linePath, areaPath, cursorX, cursorY, totalPoints };
+  }, [currentEvalCp, currentMoveIndex, evals, positions.length]);
+
+  const isAnalyzing =
+    analysisState.status === "analyzing" || analysisState.status === "saving";
 
   return (
     <div
@@ -315,20 +520,33 @@ export default function GameReplayModal({
               {game.time_class}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Stäng"
-            className="w-9 h-9 rounded-xl border border-gray-200 bg-white text-gray-600 hover:text-gray-900 hover:bg-gray-50 font-bold text-sm flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            ✕
-          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {!isAnalyzing && (
+              <button
+                type="button"
+                onClick={() => setAnalysisRunKey((k) => k + 1)}
+                title="Kör om fullständig Stockfish WASM-analys (djup 14) och uppdatera cachen i Supabase"
+                className="text-xs font-semibold text-gray-600 hover:text-gray-900 bg-white border border-gray-200 hover:bg-gray-50 px-3 py-1.5 rounded-xl transition-colors cursor-pointer"
+              >
+                ⚡ Analysera om
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Stäng"
+              className="w-9 h-9 rounded-xl border border-gray-200 bg-white text-gray-600 hover:text-gray-900 hover:bg-gray-50 font-bold text-sm flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
-        {/* Main body: Large board + eval bar on left, fixed-height detail + blunder list on right */}
+        {/* Main body */}
         <div className="p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
-          {/* Left: Eval bar + Large Chessboard + Stable Controls */}
-          <div className="flex flex-col items-center space-y-3.5">
+          {/* Left: Eval bar + Large Chessboard + Stable Controls + Live Eval Graph */}
+          <div className="flex flex-col items-center space-y-3">
             {/* Mobile horizontal evaluation bar */}
             <div className="sm:hidden w-full max-w-[680px] space-y-1">
               <div className="flex items-center justify-between text-[11px] font-bold text-gray-600">
@@ -336,11 +554,16 @@ export default function GameReplayModal({
                   Eval:{" "}
                   <span className="text-gray-900 tabular-nums">{evalLabel}</span>
                 </span>
-                {isEstimated && (
-                  <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
-                    Uppskattad eval (äldre parti)
+                {isAnalyzing ? (
+                  <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md tabular-nums">
+                    Stockfish WASM: {analysisState.completedSteps}/
+                    {analysisState.totalSteps}
                   </span>
-                )}
+                ) : isEstimated ? (
+                  <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                    Uppskattad eval
+                  </span>
+                ) : null}
               </div>
               <div
                 className="relative h-4 w-full rounded-lg overflow-hidden border border-gray-300 bg-slate-800 flex"
@@ -375,7 +598,6 @@ export default function GameReplayModal({
 
             {/* Desktop: Vertical evaluation bar beside large chessboard */}
             <div className="w-full flex items-stretch justify-center gap-3">
-              {/* Vertical eval bar (sm+) */}
               <div
                 className="hidden sm:flex flex-col w-8 rounded-xl overflow-hidden border border-gray-300 bg-slate-800 relative shrink-0 select-none shadow-xs"
                 title={
@@ -432,12 +654,10 @@ export default function GameReplayModal({
                     </div>
                   </>
                 )}
-                {/* Center 0.0 reference line */}
                 <div className="absolute inset-x-0 top-1/2 h-px bg-gray-400/70 pointer-events-none" />
               </div>
 
-              {/* Responsive large chessboard */}
-              <div className="w-full max-w-[min(68vh,680px)] aspect-square rounded-xl overflow-hidden shadow-md border border-gray-200">
+              <div className="w-full max-w-[min(64vh,640px)] aspect-square rounded-xl overflow-hidden shadow-md border border-gray-200">
                 <Chessboard
                   options={{
                     id: `replay-board-${game.id}`,
@@ -453,8 +673,8 @@ export default function GameReplayModal({
               </div>
             </div>
 
-            {/* Stable playback controls (fixed height & tabular move label -> zero shift) */}
-            <div className="w-full max-w-[min(68vh,680px)] sm:pl-11 space-y-1.5">
+            {/* Stable playback controls + clickable live SVG eval graph */}
+            <div className="w-full max-w-[min(64vh,640px)] sm:pl-11 space-y-2.5">
               <div className="flex items-center justify-between gap-2 bg-gray-50 border border-gray-100 rounded-2xl p-2 h-[52px]">
                 <div className="flex items-center gap-1.5">
                   <button
@@ -506,17 +726,78 @@ export default function GameReplayModal({
                 </span>
               </div>
 
-              <p className="text-[11px] text-gray-400 text-center">
-                Tips: Använd ← / → piltangenterna för att stega mellan dragen.
-              </p>
+              {/* Fixed-height interactive live SVG Eval Graph (zero CLS) */}
+              <div className="bg-slate-800 rounded-xl border border-gray-200 overflow-hidden h-[64px] relative">
+                <svg
+                  viewBox={`0 0 ${graphData.width} ${graphData.height}`}
+                  preserveAspectRatio="none"
+                  className="w-full h-full cursor-pointer block"
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const ratio = Math.max(
+                      0,
+                      Math.min(1, (e.clientX - rect.left) / rect.width),
+                    );
+                    const targetIdx = Math.round(ratio * maxIndex);
+                    setCurrentMoveIndex(targetIdx);
+                  }}
+                >
+                  {/* White advantage filled area */}
+                  {graphData.areaPath && (
+                    <path d={graphData.areaPath} fill="#f8fafc" opacity="0.92" />
+                  )}
+                  {/* 0.0 midline */}
+                  <line
+                    x1="0"
+                    y1={graphData.height / 2}
+                    x2={graphData.width}
+                    y2={graphData.height / 2}
+                    stroke="#94a3b8"
+                    strokeWidth="0.8"
+                    strokeDasharray="3 3"
+                  />
+                  {/* Eval line */}
+                  {graphData.linePath && (
+                    <path
+                      d={graphData.linePath}
+                      fill="none"
+                      stroke="#2563eb"
+                      strokeWidth="1.6"
+                    />
+                  )}
+                  {/* Current move marker */}
+                  <line
+                    x1={graphData.cursorX}
+                    y1="0"
+                    x2={graphData.cursorX}
+                    y2={graphData.height}
+                    stroke="#ef4444"
+                    strokeWidth="1.5"
+                  />
+                  <circle
+                    cx={graphData.cursorX}
+                    cy={graphData.cursorY}
+                    r="3"
+                    fill="#ef4444"
+                  />
+                </svg>
+
+                {isAnalyzing && (
+                  <div className="absolute top-1.5 right-2 bg-slate-900/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md tabular-nums pointer-events-none">
+                    {analysisState.status === "saving"
+                      ? "Sparar till Supabase..."
+                      : `Stockfish WASM ${analysisState.completedSteps}/${analysisState.totalSteps}`}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
           {/* Right: Fixed-height active blunder detail panel + scrollable blunder list */}
-          <div className="flex flex-col gap-3 lg:h-[min(68vh,680px)]">
+          <div className="flex flex-col gap-3 lg:h-[min(64vh+126px,766px)]">
             {/* Fixed-height blunder detail box (zero CLS when stepping moves) */}
             <div
-              className={`h-[112px] shrink-0 rounded-2xl border p-3.5 overflow-y-auto transition-colors ${
+              className={`h-[116px] shrink-0 rounded-2xl border p-3.5 overflow-y-auto transition-colors ${
                 activeBlunder
                   ? severityMeta(activeBlunder.severity).row
                   : "border-gray-100 bg-gray-50/70"
@@ -565,14 +846,17 @@ export default function GameReplayModal({
                     </span>
                   </div>
                   <p className="text-[11px] text-gray-500 leading-relaxed">
-                    Inget registrerat misstag på detta drag. Klicka på ett
-                    misstag nedan för att hoppa direkt dit och se pilarna.
+                    {isAnalyzing
+                      ? `Stockfish WASM analyserar partiet lokalt i din webbläsare (${analysisState.completedSteps}/${analysisState.totalSteps} halvdrag)...`
+                      : analysisState.status === "error"
+                        ? analysisState.error
+                        : "Inget registrerat misstag på detta drag. Klicka på grafen eller ett misstag nedan för att hoppa dit."}
                   </p>
                 </div>
               )}
             </div>
 
-            {/* Scrollable blunders list */}
+            {/* Scrollable blunders list (all mistakes, no 5-item cap) */}
             <div className="flex flex-col border border-gray-100 rounded-2xl bg-gray-50/50 overflow-hidden flex-1 min-h-[240px]">
               <div className="px-4 py-3 border-b border-gray-100 bg-white flex items-center justify-between gap-2 shrink-0">
                 <h3 className="text-sm font-extrabold text-gray-900">
@@ -588,16 +872,18 @@ export default function GameReplayModal({
                 </a>
               </div>
 
-              {isEstimated && (
+              {isEstimated && !isAnalyzing && (
                 <div className="px-4 py-2 bg-amber-50/80 border-b border-amber-100 text-[11px] text-amber-800 font-medium shrink-0">
-                  Äldre parti utan full eval-historik — stapeln uppskattas från
-                  blunders och slutresultat.
+                  Äldre parti utan full eval-historik — klicka{" "}
+                  <strong>Analysera om</strong> för full WASM-analys.
                 </div>
               )}
 
               {indexedBlunders.length === 0 ? (
                 <div className="p-6 text-center text-xs text-gray-500">
-                  Inga registrerade blunders eller misstag i detta parti!
+                  {isAnalyzing
+                    ? "Letar efter misstag med Stockfish WASM..."
+                    : "Inga registrerade blunders eller misstag i detta parti!"}
                 </div>
               ) : (
                 <ul className="p-3 space-y-2 overflow-y-auto flex-1">

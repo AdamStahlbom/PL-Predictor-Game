@@ -5,11 +5,13 @@ import { useRouter } from "next/navigation";
 
 interface ChessSyncButtonProps {
   hasGitHubToken: boolean;
+  hasChessUsername: boolean;
   isAdmin: boolean;
 }
 
 export default function ChessSyncButton({
   hasGitHubToken,
+  hasChessUsername,
   isAdmin,
 }: ChessSyncButtonProps) {
   const router = useRouter();
@@ -34,6 +36,7 @@ export default function ChessSyncButton({
       });
       const data = (await response.json()) as {
         success?: boolean;
+        syncedCount?: number;
         message?: string;
         error?: string;
         actionsUrl?: string;
@@ -42,7 +45,7 @@ export default function ChessSyncButton({
       if (!response.ok) {
         setStatus({
           type: "error",
-          text: data.error || "Kunde inte starta arbetsflödet.",
+          text: data.error || "Kunde inte slutföra begäran.",
         });
         return;
       }
@@ -51,9 +54,15 @@ export default function ChessSyncButton({
         type: "success",
         text:
           data.message ||
-          "Arbetsflödet startades i GitHub Actions! Ladda om om en stund.",
+          (workflow === "sync"
+            ? "Synkning slutförd!"
+            : "Rapportgenerering startad i GitHub Actions!"),
         actionsUrl: data.actionsUrl,
       });
+
+      if (workflow === "sync" && (data.syncedCount ?? 0) > 0) {
+        router.refresh();
+      }
     } catch {
       setStatus({
         type: "error",
@@ -72,11 +81,11 @@ export default function ChessSyncButton({
         <button
           type="button"
           onClick={() => handleDispatch("sync")}
-          disabled={isBusy || !hasGitHubToken}
+          disabled={isBusy || !hasChessUsername}
           title={
-            hasGitHubToken
-              ? "Starta Chess.com-synk och Stockfish-analys (chess-sync.yml)"
-              : "GITHUB_TOKEN saknas i miljövariablerna"
+            hasChessUsername
+              ? "Hämta nya PGN-partier direkt från Chess.com"
+              : "CHESS_COM_USERNAME saknas i miljövariablerna"
           }
           className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm px-4 py-2 rounded-xl transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
@@ -87,7 +96,7 @@ export default function ChessSyncButton({
           >
             🔄
           </span>
-          {activeWorkflow === "sync" ? "Startar synk..." : "Synka partier"}
+          {activeWorkflow === "sync" ? "Synkar..." : "Synka partier"}
         </button>
 
         {isAdmin && (
@@ -97,7 +106,7 @@ export default function ChessSyncButton({
             disabled={isBusy || !hasGitHubToken}
             title={
               hasGitHubToken
-                ? "Generera en ny Gemini-coachrapport nu (chess-report.yml)"
+                ? "Generera en ny Gemini-coachrapport (chess-report.yml)"
                 : "GITHUB_TOKEN saknas i miljövariablerna"
             }
             className="inline-flex items-center gap-1.5 bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 font-semibold text-xs sm:text-sm px-3.5 py-2 rounded-xl transition-colors shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
@@ -108,22 +117,12 @@ export default function ChessSyncButton({
               : "Generera ny rapport"}
           </button>
         )}
-
-        {status?.type === "success" && (
-          <button
-            type="button"
-            onClick={() => router.refresh()}
-            className="bg-white hover:bg-gray-50 text-gray-700 border border-gray-200 font-semibold text-xs sm:text-sm px-3 py-2 rounded-xl transition-colors cursor-pointer"
-          >
-            Uppdatera vy
-          </button>
-        )}
       </div>
 
-      {!hasGitHubToken && (
+      {!hasChessUsername && (
         <p className="text-[11px] text-amber-700">
-          Lägg till <code>GITHUB_TOKEN</code> i Vercel / <code>.env.local</code>{" "}
-          för att aktivera knapparna.
+          Lägg till <code>CHESS_COM_USERNAME</code> i Vercel /{" "}
+          <code>.env.local</code> för att synka partier.
         </p>
       )}
 

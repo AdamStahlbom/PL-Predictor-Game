@@ -73,8 +73,7 @@ async function main() {
     )
     .gte("played_at", sevenDaysAgo.toISOString())
     .eq("stockfish_analyzed", true)
-    .order("played_at", { ascending: false })
-    .limit(15);
+    .order("played_at", { ascending: false });
 
   if (gamesError) {
     throw new Error(`Kunde inte hämta schackpartier: ${gamesError.message}`);
@@ -184,6 +183,25 @@ async function main() {
     }
   }
 
+  // Compact representation when there are many mistake events across all games
+  const isCompactMode = stockfishEvents.length > 60;
+  const serializedEvents = stockfishEvents
+    .sort((a, b) => b.eval_swing_cp - a.eval_swing_cp)
+    .map((ev) =>
+      isCompactMode
+        ? {
+            color: ev.player_color,
+            opening: ev.opening,
+            move: ev.move_number,
+            played: ev.played_move_san,
+            best: ev.best_move_san || ev.best_move_uci,
+            swing_cp: ev.eval_swing_cp,
+            severity: ev.severity,
+            phase: ev.phase,
+          }
+        : ev,
+    );
+
   const promptData = {
     period: {
       start: toIsoDate(sevenDaysAgo),
@@ -195,11 +213,12 @@ async function main() {
       losses,
       draws,
       win_rate_percent: Math.round((wins / games.length) * 100),
+      total_mistakes_detected: stockfishEvents.length,
     },
     mistakes_by_phase: phaseCounts,
     mistakes_by_severity: severityCounts,
     openings: Array.from(openingStats.values()),
-    stockfish_detected_mistakes: stockfishEvents,
+    stockfish_detected_mistakes: serializedEvents,
   };
 
   const ai = new GoogleGenAI({ apiKey: geminiApiKey });

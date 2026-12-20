@@ -79,8 +79,7 @@ export default async function ChessPage() {
         chess_blunders (*)
       `,
       )
-      .order("played_at", { ascending: false })
-      .limit(15),
+      .order("played_at", { ascending: false }),
   ]);
 
   if (reportRes.error) {
@@ -127,6 +126,7 @@ export default async function ChessPage() {
 
           <ChessSyncButton
             hasGitHubToken={Boolean(process.env.GITHUB_TOKEN)}
+            hasChessUsername={Boolean(process.env.CHESS_COM_USERNAME)}
             isAdmin={isAdmin}
           />
         </div>
