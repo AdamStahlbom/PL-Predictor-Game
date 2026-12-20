@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Chess } from "chess.js";
-import { Chessboard, type Arrow } from "react-chessboard";
+import type { Arrow } from "react-chessboard";
 import {
   StockfishWorkerClient,
   analyzeGameInBrowser,
   type DetectedClientBlunder,
 } from "@/lib/stockfish";
+import { getSoundForMove, playChessSound } from "@/lib/chessSounds";
 import type { ChessBlunder, ChessGameWithBlunders } from "@/types/chess";
+import MemoizedChessboard from "./MemoizedChessboard";
 
 interface GameReplayModalProps {
   game: ChessGameWithBlunders;
@@ -23,12 +25,40 @@ interface ParsedMove {
   to: string;
   color: "w" | "b";
   moveNumber: number;
+  flags: string;
+  isCheck: boolean;
+  isGameEnd: boolean;
 }
 
 interface IndexedBlunder extends ChessBlunder {
   halfMoveIndex: number;
   playedFrom: string | null;
   playedTo: string | null;
+}
+
+const EMPTY_ARROWS: Arrow[] = [];
+const SOUND_MUTED_STORAGE_KEY = "chess_sound_muted";
+const ANIMATIONS_STORAGE_KEY = "chess_animations_enabled";
+
+function readInitialMuted(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(SOUND_MUTED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function readInitialAnimationsEnabled(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const stored = window.localStorage.getItem(ANIMATIONS_STORAGE_KEY);
+    if (stored === "true") return true;
+    if (stored === "false") return false;
+    return !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return true;
+  }
 }
 
 function fenCore(fen: string): string {
@@ -173,6 +203,13 @@ export default function GameReplayModal({
           to: mv.to,
           color: mv.color,
           moveNumber: Math.floor(i / 2) + 1,
+          flags: mv.flags,
+          isCheck: replay.inCheck(),
+          isGameEnd:
+            replay.isCheckmate() ||
+            replay.isDraw() ||
+            replay.isStalemate() ||
+            i === history.length - 1,
         });
       }
     } catch (err) {
@@ -181,6 +218,35 @@ export default function GameReplayModal({
 
     return { positions: posList, moves: moveList };
   }, [game.pgn]);
+
+  const [isMuted, setIsMuted] = useState<boolean>(readInitialMuted);
+  const [animationsEnabled, setAnimationsEnabled] = useState<boolean>(
+    readInitialAnimationsEnabled,
+  );
+
+  const toggleMuted = () => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SOUND_MUTED_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const toggleAnimations = () => {
+    setAnimationsEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(ANIMATIONS_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const hasCachedAnalysis =
     game.stockfish_analyzed &&
@@ -388,11 +454,43 @@ export default function GameReplayModal({
     };
   }, [game, indexedBlunders, liveEvals, positions.length]);
 
+  const maxIndex = Math.max(positions.length - 1, 0);
   const [currentMoveIndex, setCurrentMoveIndex] = useState<number>(() =>
-    Math.max(0, Math.min(initialMoveIndex, Math.max(positions.length - 1, 0))),
+    Math.max(0, Math.min(initialMoveIndex, maxIndex)),
   );
 
-  const maxIndex = Math.max(positions.length - 1, 0);
+  // Refs for reading latest move index & mute flag inside event handlers without stale closures
+  const currentMoveRef = useRef(currentMoveIndex);
+  const isMutedRef = useRef(isMuted);
+  useEffect(() => {
+    currentMoveRef.current = currentMoveIndex;
+  }, [currentMoveIndex]);
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  const navigateToMove = useCallback(
+    (targetIndex: number) => {
+      const clamped = Math.max(0, Math.min(maxIndex, targetIndex));
+      const prev = currentMoveRef.current;
+      if (clamped === prev) return;
+
+      currentMoveRef.current = clamped;
+      setCurrentMoveIndex(clamped);
+
+      if (!isMutedRef.current) {
+        if (clamped > prev && clamped > 0) {
+          const playedMove = moves[clamped - 1];
+          if (playedMove) {
+            playChessSound(getSoundForMove(playedMove));
+          }
+        } else {
+          playChessSound("move");
+        }
+      }
+    },
+    [maxIndex, moves],
+  );
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -400,22 +498,22 @@ export default function GameReplayModal({
         onClose();
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        setCurrentMoveIndex((prev) => Math.max(0, prev - 1));
+        navigateToMove(currentMoveRef.current - 1);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        setCurrentMoveIndex((prev) => Math.min(maxIndex, prev + 1));
+        navigateToMove(currentMoveRef.current + 1);
       } else if (e.key === "Home") {
         e.preventDefault();
-        setCurrentMoveIndex(0);
+        navigateToMove(0);
       } else if (e.key === "End") {
         e.preventDefault();
-        setCurrentMoveIndex(maxIndex);
+        navigateToMove(maxIndex);
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [maxIndex, onClose]);
+  }, [maxIndex, navigateToMove, onClose]);
 
   const activeBlunder = useMemo(
     () =>
@@ -423,32 +521,37 @@ export default function GameReplayModal({
     [indexedBlunders, currentMoveIndex],
   );
 
+  const activePlayedFrom = activeBlunder?.playedFrom ?? null;
+  const activePlayedTo = activeBlunder?.playedTo ?? null;
+  const activeBestMoveUci = activeBlunder?.best_move_uci ?? null;
+
+  // Stable arrow reference so MemoizedChessboard never re-renders on unrelated eval updates
   const arrows = useMemo<Arrow[]>(() => {
-    if (!activeBlunder) return [];
+    if (!activePlayedFrom && !activeBestMoveUci) return EMPTY_ARROWS;
     const list: Arrow[] = [];
 
-    if (activeBlunder.playedFrom && activeBlunder.playedTo) {
+    if (activePlayedFrom && activePlayedTo) {
       list.push({
-        startSquare: activeBlunder.playedFrom,
-        endSquare: activeBlunder.playedTo,
+        startSquare: activePlayedFrom,
+        endSquare: activePlayedTo,
         color: "#dc2626", // Red: played move
       });
     }
 
     if (
-      activeBlunder.best_move_uci &&
-      activeBlunder.best_move_uci !== "(none)" &&
-      activeBlunder.best_move_uci.length >= 4
+      activeBestMoveUci &&
+      activeBestMoveUci !== "(none)" &&
+      activeBestMoveUci.length >= 4
     ) {
       list.push({
-        startSquare: activeBlunder.best_move_uci.slice(0, 2),
-        endSquare: activeBlunder.best_move_uci.slice(2, 4),
+        startSquare: activeBestMoveUci.slice(0, 2),
+        endSquare: activeBestMoveUci.slice(2, 4),
         color: "#16a34a", // Green: Stockfish best move
       });
     }
 
-    return list;
-  }, [activeBlunder]);
+    return list.length > 0 ? list : EMPTY_ARROWS;
+  }, [activeBestMoveUci, activePlayedFrom, activePlayedTo]);
 
   const lastPlayedMove =
     currentMoveIndex > 0 ? moves[currentMoveIndex - 1] : null;
@@ -475,7 +578,10 @@ export default function GameReplayModal({
     }
 
     const linePath = coords
-      .map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
+      .map(
+        (pt, idx) =>
+          `${idx === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`,
+      )
       .join(" ");
 
     const areaPath =
@@ -487,7 +593,7 @@ export default function GameReplayModal({
     const cursorPct = cpToWhitePercent(currentEvalCp);
     const cursorY = height - (cursorPct / 100) * height;
 
-    return { width, height, linePath, areaPath, cursorX, cursorY, totalPoints };
+    return { width, height, linePath, areaPath, cursorX, cursorY };
   }, [currentEvalCp, currentMoveIndex, evals, positions.length]);
 
   const isAnalyzing =
@@ -495,7 +601,7 @@ export default function GameReplayModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-2 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-2 sm:p-5 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="replay-modal-title"
@@ -503,7 +609,7 @@ export default function GameReplayModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-white rounded-3xl border border-gray-100 shadow-2xl max-w-6xl w-full overflow-hidden my-auto">
+      <div className="bg-white rounded-3xl border border-gray-200 max-w-6xl w-full overflow-hidden my-auto">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-100 bg-gray-50/70 gap-3">
           <div className="min-w-0">
@@ -545,10 +651,10 @@ export default function GameReplayModal({
 
         {/* Main body */}
         <div className="p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
-          {/* Left: Eval bar + Large Chessboard + Stable Controls + Live Eval Graph */}
+          {/* Left: Eval bar + Isolated Memoized Chessboard + Controls + Live Eval Graph */}
           <div className="flex flex-col items-center space-y-3">
             {/* Mobile horizontal evaluation bar */}
-            <div className="sm:hidden w-full max-w-[680px] space-y-1">
+            <div className="sm:hidden w-full max-w-[640px] space-y-1">
               <div className="flex items-center justify-between text-[11px] font-bold text-gray-600">
                 <span>
                   Eval:{" "}
@@ -572,22 +678,22 @@ export default function GameReplayModal({
                 {isWhiteBottom ? (
                   <>
                     <div
-                      className="h-full bg-white transition-all duration-300 ease-out"
+                      className="h-full bg-white transition-[width] duration-150"
                       style={{ width: `${whitePercent}%` }}
                     />
                     <div
-                      className="h-full bg-slate-800 transition-all duration-300 ease-out"
+                      className="h-full bg-slate-800 transition-[width] duration-150"
                       style={{ width: `${blackPercent}%` }}
                     />
                   </>
                 ) : (
                   <>
                     <div
-                      className="h-full bg-slate-800 transition-all duration-300 ease-out"
+                      className="h-full bg-slate-800 transition-[width] duration-150"
                       style={{ width: `${blackPercent}%` }}
                     />
                     <div
-                      className="h-full bg-white transition-all duration-300 ease-out"
+                      className="h-full bg-white transition-[width] duration-150"
                       style={{ width: `${whitePercent}%` }}
                     />
                   </>
@@ -596,10 +702,10 @@ export default function GameReplayModal({
               </div>
             </div>
 
-            {/* Desktop: Vertical evaluation bar beside large chessboard */}
+            {/* Desktop: Vertical evaluation bar beside isolated chessboard */}
             <div className="w-full flex items-stretch justify-center gap-3">
               <div
-                className="hidden sm:flex flex-col w-8 rounded-xl overflow-hidden border border-gray-300 bg-slate-800 relative shrink-0 select-none shadow-xs"
+                className="hidden sm:flex flex-col w-8 rounded-xl overflow-hidden border border-gray-300 bg-slate-800 relative shrink-0 select-none"
                 title={
                   isEstimated
                     ? `Uppskattad utvärdering (äldre parti): ${evalLabel}`
@@ -610,7 +716,7 @@ export default function GameReplayModal({
                 {isWhiteBottom ? (
                   <>
                     <div
-                      className="w-full bg-slate-800 transition-all duration-300 ease-out flex items-start justify-center pt-1.5"
+                      className="w-full bg-slate-800 transition-[height] duration-150 flex items-start justify-center pt-1.5"
                       style={{ height: `${blackPercent}%` }}
                     >
                       {currentEvalCp < 0 && (
@@ -620,7 +726,7 @@ export default function GameReplayModal({
                       )}
                     </div>
                     <div
-                      className="w-full bg-white transition-all duration-300 ease-out flex items-end justify-center pb-1.5"
+                      className="w-full bg-white transition-[height] duration-150 flex items-end justify-center pb-1.5"
                       style={{ height: `${whitePercent}%` }}
                     >
                       {currentEvalCp >= 0 && (
@@ -633,7 +739,7 @@ export default function GameReplayModal({
                 ) : (
                   <>
                     <div
-                      className="w-full bg-white transition-all duration-300 ease-out flex items-start justify-center pt-1.5"
+                      className="w-full bg-white transition-[height] duration-150 flex items-start justify-center pt-1.5"
                       style={{ height: `${whitePercent}%` }}
                     >
                       {currentEvalCp >= 0 && (
@@ -643,7 +749,7 @@ export default function GameReplayModal({
                       )}
                     </div>
                     <div
-                      className="w-full bg-slate-800 transition-all duration-300 ease-out flex items-end justify-center pb-1.5"
+                      className="w-full bg-slate-800 transition-[height] duration-150 flex items-end justify-center pb-1.5"
                       style={{ height: `${blackPercent}%` }}
                     >
                       {currentEvalCp < 0 && (
@@ -657,73 +763,96 @@ export default function GameReplayModal({
                 <div className="absolute inset-x-0 top-1/2 h-px bg-gray-400/70 pointer-events-none" />
               </div>
 
-              <div className="w-full max-w-[min(64vh,640px)] aspect-square rounded-xl overflow-hidden shadow-md border border-gray-200">
-                <Chessboard
-                  options={{
-                    id: `replay-board-${game.id}`,
-                    position: positions[currentMoveIndex],
-                    boardOrientation: game.player_color,
-                    arrows,
-                    allowDragging: false,
-                    allowDrawingArrows: false,
-                    clearArrowsOnPositionChange: false,
-                    animationDurationInMs: 180,
-                  }}
-                />
-              </div>
+              <MemoizedChessboard
+                boardId={`replay-board-${game.id}`}
+                position={positions[currentMoveIndex]}
+                boardOrientation={game.player_color}
+                arrows={arrows}
+                animationsEnabled={animationsEnabled}
+              />
             </div>
 
-            {/* Stable playback controls + clickable live SVG eval graph */}
+            {/* Stable playback controls + Sound/Animation toggles + Live Eval Graph */}
             <div className="w-full max-w-[min(64vh,640px)] sm:pl-11 space-y-2.5">
               <div className="flex items-center justify-between gap-2 bg-gray-50 border border-gray-100 rounded-2xl p-2 h-[52px]">
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setCurrentMoveIndex(0)}
+                    onClick={() => navigateToMove(0)}
                     disabled={currentMoveIndex === 0}
                     title="Första draget (Home)"
-                    className="px-3 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 text-xs font-bold cursor-pointer"
+                    className="px-2.5 sm:px-3 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 text-xs font-bold cursor-pointer"
                   >
                     ⏮
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      setCurrentMoveIndex((prev) => Math.max(0, prev - 1))
-                    }
+                    onClick={() => navigateToMove(currentMoveIndex - 1)}
                     disabled={currentMoveIndex === 0}
                     title="Föregående drag (←)"
-                    className="px-3.5 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 text-xs font-bold cursor-pointer"
+                    className="px-3 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 text-xs font-bold cursor-pointer"
                   >
-                    ◀ Föregående
+                    ◀
+                    <span className="hidden sm:inline ml-1">Föregående</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      setCurrentMoveIndex((prev) => Math.min(maxIndex, prev + 1))
-                    }
+                    onClick={() => navigateToMove(currentMoveIndex + 1)}
                     disabled={currentMoveIndex >= maxIndex}
                     title="Nästa drag (→)"
-                    className="px-3.5 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 text-xs font-bold cursor-pointer"
+                    className="px-3 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 text-xs font-bold cursor-pointer"
                   >
-                    Nästa ▶
+                    <span className="hidden sm:inline mr-1">Nästa</span>▶
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCurrentMoveIndex(maxIndex)}
+                    onClick={() => navigateToMove(maxIndex)}
                     disabled={currentMoveIndex >= maxIndex}
                     title="Sista draget (End)"
-                    className="px-3 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 text-xs font-bold cursor-pointer"
+                    className="px-2.5 sm:px-3 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 disabled:opacity-40 text-xs font-bold cursor-pointer"
                   >
                     ⏭
                   </button>
                 </div>
 
-                <span className="text-xs font-bold text-gray-600 pr-2 whitespace-nowrap min-w-[96px] text-right tabular-nums">
-                  {currentMoveIndex === 0
-                    ? "Start"
-                    : `${lastPlayedMove?.moveNumber}.${lastPlayedMove?.color === "b" ? ".." : ""} ${lastPlayedMove?.san}`}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleMuted}
+                    aria-pressed={isMuted}
+                    title={isMuted ? "Slå på dragljud" : "Stäng av dragljud"}
+                    className={`px-2.5 py-2 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                      isMuted
+                        ? "bg-gray-100 border-gray-200 text-gray-400"
+                        : "bg-white border-gray-200 text-gray-700 hover:bg-gray-100"
+                    }`}
+                  >
+                    {isMuted ? "🔇" : "🔊"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleAnimations}
+                    aria-pressed={animationsEnabled}
+                    title={
+                      animationsEnabled
+                        ? "Stäng av pjäsanimationer (0 ms för maximal respons)"
+                        : "Slå på snabba pjäsanimationer (90 ms)"
+                    }
+                    className={`px-2.5 py-2 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                      animationsEnabled
+                        ? "bg-white border-gray-200 text-gray-700 hover:bg-gray-100"
+                        : "bg-amber-50 border-amber-200 text-amber-800"
+                    }`}
+                  >
+                    {animationsEnabled ? "🎞️" : "⚡0ms"}
+                  </button>
+
+                  <span className="text-xs font-bold text-gray-600 pl-1 pr-1.5 whitespace-nowrap min-w-[78px] text-right tabular-nums">
+                    {currentMoveIndex === 0
+                      ? "Start"
+                      : `${lastPlayedMove?.moveNumber}.${lastPlayedMove?.color === "b" ? ".." : ""} ${lastPlayedMove?.san}`}
+                  </span>
+                </div>
               </div>
 
               {/* Fixed-height interactive live SVG Eval Graph (zero CLS) */}
@@ -739,14 +868,12 @@ export default function GameReplayModal({
                       Math.min(1, (e.clientX - rect.left) / rect.width),
                     );
                     const targetIdx = Math.round(ratio * maxIndex);
-                    setCurrentMoveIndex(targetIdx);
+                    navigateToMove(targetIdx);
                   }}
                 >
-                  {/* White advantage filled area */}
                   {graphData.areaPath && (
                     <path d={graphData.areaPath} fill="#f8fafc" opacity="0.92" />
                   )}
-                  {/* 0.0 midline */}
                   <line
                     x1="0"
                     y1={graphData.height / 2}
@@ -756,7 +883,6 @@ export default function GameReplayModal({
                     strokeWidth="0.8"
                     strokeDasharray="3 3"
                   />
-                  {/* Eval line */}
                   {graphData.linePath && (
                     <path
                       d={graphData.linePath}
@@ -765,7 +891,6 @@ export default function GameReplayModal({
                       strokeWidth="1.6"
                     />
                   )}
-                  {/* Current move marker */}
                   <line
                     x1={graphData.cursorX}
                     y1="0"
@@ -795,7 +920,6 @@ export default function GameReplayModal({
 
           {/* Right: Fixed-height active blunder detail panel + scrollable blunder list */}
           <div className="flex flex-col gap-3 lg:h-[min(64vh+126px,766px)]">
-            {/* Fixed-height blunder detail box (zero CLS when stepping moves) */}
             <div
               className={`h-[116px] shrink-0 rounded-2xl border p-3.5 overflow-y-auto transition-colors ${
                 activeBlunder
@@ -856,7 +980,6 @@ export default function GameReplayModal({
               )}
             </div>
 
-            {/* Scrollable blunders list (all mistakes, no 5-item cap) */}
             <div className="flex flex-col border border-gray-100 rounded-2xl bg-gray-50/50 overflow-hidden flex-1 min-h-[240px]">
               <div className="px-4 py-3 border-b border-gray-100 bg-white flex items-center justify-between gap-2 shrink-0">
                 <h3 className="text-sm font-extrabold text-gray-900">
@@ -895,7 +1018,7 @@ export default function GameReplayModal({
                       <li key={b.id}>
                         <button
                           type="button"
-                          onClick={() => setCurrentMoveIndex(b.halfMoveIndex)}
+                          onClick={() => navigateToMove(b.halfMoveIndex)}
                           className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer ${
                             isActive
                               ? "bg-blue-50 border-blue-400 ring-2 ring-blue-500/20"
