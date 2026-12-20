@@ -7,12 +7,16 @@ interface ChessSyncButtonProps {
   hasGitHubToken: boolean;
   hasChessUsername: boolean;
   isAdmin: boolean;
+  showSyncButton?: boolean;
+  showReportButton?: boolean;
 }
 
 export default function ChessSyncButton({
   hasGitHubToken,
   hasChessUsername,
   isAdmin,
+  showSyncButton = true,
+  showReportButton = true,
 }: ChessSyncButtonProps) {
   const router = useRouter();
   const [activeWorkflow, setActiveWorkflow] = useState<
@@ -78,28 +82,30 @@ export default function ChessSyncButton({
   return (
     <div className="flex flex-col items-end gap-2">
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <button
-          type="button"
-          onClick={() => handleDispatch("sync")}
-          disabled={isBusy || !hasChessUsername}
-          title={
-            hasChessUsername
-              ? "Hämta nya PGN-partier direkt från Chess.com"
-              : "CHESS_COM_USERNAME saknas i miljövariablerna"
-          }
-          className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm px-4 py-2 rounded-xl transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-        >
-          <span
-            className={
-              activeWorkflow === "sync" ? "animate-spin inline-block" : ""
+        {showSyncButton && (
+          <button
+            type="button"
+            onClick={() => handleDispatch("sync")}
+            disabled={isBusy || !hasChessUsername}
+            title={
+              hasChessUsername
+                ? "Hämta nya PGN-partier direkt från Chess.com"
+                : "CHESS_COM_USERNAME saknas i miljövariablerna"
             }
+            className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm px-4 py-2 rounded-xl transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
-            🔄
-          </span>
-          {activeWorkflow === "sync" ? "Synkar..." : "Synka partier"}
-        </button>
+            <span
+              className={
+                activeWorkflow === "sync" ? "animate-spin inline-block" : ""
+              }
+            >
+              🔄
+            </span>
+            {activeWorkflow === "sync" ? "Synkar..." : "Synka partier"}
+          </button>
+        )}
 
-        {isAdmin && (
+        {showReportButton && isAdmin && (
           <button
             type="button"
             onClick={() => handleDispatch("report")}
@@ -119,7 +125,7 @@ export default function ChessSyncButton({
         )}
       </div>
 
-      {!hasChessUsername && (
+      {showSyncButton && !hasChessUsername && (
         <p className="text-[11px] text-amber-700">
           Lägg till <code>CHESS_COM_USERNAME</code> i Vercel /{" "}
           <code>.env.local</code> för att synka partier.
